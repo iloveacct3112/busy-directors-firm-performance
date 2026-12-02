@@ -1,0 +1,1162 @@
+---
+title: 'Busy Directors and Firm Outcomes: Performance, Earnings Quality and Market
+  Valuation of US Firms'
+author: 'Group 33: Chan Tsz Ying (3036239205), Chan Sze Yu (3036239217)'
+date: "1 December 2026"
+output:
+  html_document:
+    toc: true
+    df_print: paged
+  pdf_document:
+    number_sections: true
+    toc: true
+    fig_caption: true
+geometry: margin=1in
+header-includes:
+- \usepackage{float}
+- \let\origfigure\figure
+- \let\endorigfigure\endfigure
+- \renewenvironment{figure}[1][2]{\expandafter\origfigure\expandafter[H]}{\endorigfigure}
+- "\\makeatletter\n\\renewcommand*\\l@section[2]{\\ifnum \\c@tocdepth >\\z@ \\addpenalty\\@secpenalty
+  \\addvspace{0.2em \\@plus\\p@} \\setlength\\@tempdima{1.5em} \\begingroup \\parindent
+  \\z@ \\rightskip \\@pnumwidth \\parfillskip -\\@pnumwidth \\leavevmode \\bfseries
+  \\advance\\leftskip\\@tempdima \\hskip -\\leftskip #1\\nobreakspace\\hfil \\nobreak\\hb@xt@\\@pnumwidth{\\hss
+  #2}\\par \\endgroup\\fi}\n\\makeatother\n"
+fontsize: 11pt
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE,
+                      fig.width = 6.5, fig.height = 2.5, fig.pos = "H")
+```
+
+```{r packages}
+library(tidyverse)
+library(lubridate)
+library(zoo)
+library(stargazer)
+library(knitr)
+library(broom)
+
+fy_start    <- 2003
+fy_end      <- 2022
+iss_shift   <- 1
+busy_cutoff <- 3
+
+iss_col <- list(cusip = "cusip", year = "year", director_id = "director_id",
+                independent = "classification")
+iss_indep_pattern <- "^I(-NED)?$"
+
+options(scipen = 999)
+star_type <- if (knitr::is_latex_output()) "latex" else "html"
+```
+
+```{r load-data}
+iss_raw  <- readRDS("iss_directors.rds")
+comp     <- readRDS("comp_funda.rds")
+comp_hdr <- readRDS("comp_company.rds")
+msf      <- readRDS("crsp_msf.rds")
+msi      <- readRDS("crsp_msi.rds")
+link     <- readRDS("ccm_link.rds") %>%
+  mutate(linkdt = as.Date(linkdt), linkenddt = as.Date(linkenddt))
+
+needed <- unlist(iss_col[c("cusip", "year", "director_id")])
+missing_cols <- setdiff(needed, names(iss_raw))
+if (length(missing_cols) > 0) {
+  stop("These ISS columns are not in the data: ", paste(missing_cols, collapse = ", "),
+       ". Edit iss_col in the parameters chunk.")
+}
+has_indep <- !is.na(iss_col$independent)
+```
+
+# Introduction
+
+Directors who sit on the boards of many companies may be experienced and well connected, or they may be stretched too thin to monitor management. This tension is the subject of a long literature on "busy" boards. We study it for US firms and ask three questions:
+
+1. **Operating performance.** Are firms whose directors hold many outside board seats more or less profitable (return on assets, ROA)?
+2. **Earnings quality.** Do firms with busy boards report lower-quality earnings, measured by discretionary accruals (the part of profit that is not backed by cash and that managers can influence)?
+3. **Market valuation and future returns.** Does the stock market value firms with busy boards differently (Tobin's Q), and do their stocks later earn returns above or below the market (abnormal returns)? Abnormal returns would mean that investors did not fully take board busyness into account when they valued the firm.
+
+**Summary of the findings.** Our main analysis pools all firms in one regression. It is followed by a stricter test with firm fixed effects, which compares each firm only with itself over time. In both, a *positive* relationship means that firms with a higher proportion of busy directors have a higher outcome, and a *negative* relationship means a lower outcome. For discretionary accruals the direction is reversed, because smaller accruals mean better earnings quality.
+
+* **Pooled regression (all firms in one regression).** Firms with a higher proportion of busy directors tend to have higher operating performance (higher ROA; question 1), higher earnings quality (smaller absolute discretionary accruals; question 2) and higher market valuation (higher Tobin's Q; question 3). There is no clear relation with future abnormal stock returns. These relationships are statistically significant but economically small.
+* **Firm fixed effects (each firm compared with itself over time).** The relationships with ROA and Tobin's Q become negative instead of positive: in years when a firm has a higher proportion of busy directors, its ROA and valuation are lower. The relationships with discretionary accruals and future returns are not significant.
+
+The difference between the two suggests that the positive relationships in the pooled regression may partly reflect differences *between* firms, and not changes *within* a firm. Some firms are simply larger or more successful than others, and such firms may be more likely to hire well-known directors who sit on many boards. So a firm with busy directors is a better firm, but not necessarily because the busy directors made it better.
+
+We also test whether the relation is different for **financial firms** such as banks and insurers (Section 5.3), using an interaction term, which lets the effect of busy directors differ between financial firms and other firms.
+
+Overall, our results do not clearly support either the busyness hypothesis or the experience hypothesis, and they cannot show that busy directors cause changes in firm outcomes. For financial firms the evidence is *mixed*, which means that the results differ across outcomes and are not all in the same direction: the positive relation with ROA seen in other firms is largely absent in financial firms (as H2 predicts), but the relation with Tobin's Q is stronger in financial firms (the opposite of H2; Tobin's Q is hard to compare for banks), and the relation with future returns does not differ significantly (Section 5.3).
+
+The report is organised as follows. Section 2 develops the hypotheses. Section 3 describes the data and the sample. Section 4 defines the variables and the empirical design. Section 5 presents the results and Section 6 discusses them and their limitations. Section 7 explains how we used R. All numbers, tables and figures in this report are produced by the R code in this file; the data come from WRDS (see the References and Appendix B).
+
+# Background and hypotheses
+
+**Busy directors.** Each directorship takes time, so directors with many board seats have less time and attention for each firm. The *busyness hypothesis* therefore predicts weaker monitoring (supervision of the managers) at firms with busy boards (Core, Holthausen and Larcker, 1999; Fich and Shivdasani, 2006). Fich and Shivdasani (2006) define a board as busy if a majority of its outside directors hold three or more directorships and report that such firms have lower market-to-book ratios (the market value of a firm's equity divided by its book value). The *experience and reputation hypothesis* predicts the opposite: directors with many seats are in demand because they are skilled, they bring information and contacts from other firms, and they have reputations to protect. Ferris, Jagannathan and Pritchard (2003) find little evidence that multiple directorships harm firms, so the evidence is mixed.
+
+We study three places where board busyness could matter: operating performance, the quality of reported earnings (with weaker supervision, managers have more room for discretionary accruals; Dechow, Sloan and Sweeney, 1995) and the market's valuation of the firm (Yermack, 1996). The two hypotheses lead to opposite predictions: if busy directors supervise less, firms with busier boards should do worse; if they bring experience, these firms should do better. This gives our main hypotheses:
+
+* **H1a (busyness):** a higher proportion of busy directors is associated with lower ROA, larger absolute discretionary accruals (lower earnings quality) and lower Tobin's Q.
+* **H1b (experience):** a higher proportion of busy directors is associated with higher ROA, smaller absolute discretionary accruals (higher earnings quality) and higher Tobin's Q. This is the opposite of H1a.
+* **H1c (market efficiency):** if investors already take board busyness into account when they value the firm (Tobin's Q), it should not predict later abnormal returns. If it does, the market reacts to this information only slowly (compare Sloan, 1996, for accruals).
+
+**Financial firms.** Governance in banks and other financial firms differs from governance in other industries (Levine, 2004; Adams and Mehran, 2003, 2012): their balance sheets are hard to understand, they are heavily regulated, and their boards must oversee risk and follow regulations, which takes a lot of director time. Because monitoring is both harder and more valuable in financial firms, we expect director time to be scarcer relative to the monitoring task:
+
+* **H2:** the (negative) relation between the proportion of busy directors and performance and valuation is **stronger in financial firms** than in other firms.
+
+An alternative argument is that regulators already monitor financial firms, so that board busyness matters less; the interaction term in Section 5.3 tests which of the two arguments is supported.
+
+# Data and sample
+
+## Data sources
+
+We use three databases, all accessed through Wharton Research Data Services (WRDS) with the HKU subscription:
+
+* **ISS Directors (US)** (Institutional Shareholder Services) for the board of each firm and year: who sits on the board of which firm. We use it to count the number of boards on which each director sits and to build firm-level measures of busyness.
+* **Compustat** (S&P Global Market Intelligence), Fundamentals Annual and Company file, for accounting data, industry (SIC code) and headquarters location. We keep firms with headquarters in the United States.
+* **CRSP** (Center for Research in Security Prices), monthly stock file and the CRSP/Compustat Merged link table, for stock returns and for the link between Compustat (`gvkey`) and CRSP (`permno`).
+
+The ISS data identify firms by CUSIP, so we link ISS to Compustat through the first six characters of the CUSIP (the issuer code; the older ISS table only reports six characters), and Compustat to CRSP through the CRSP/Compustat link table. We use fiscal years 2003 to 2022 (20 years). The ISS proxy year is matched to the Compustat fiscal year one year earlier, because the board described in a proxy statement of year *t* is in place at the end of the fiscal year *t - 1*.
+
+```{r iss-boards}
+iss <- iss_raw %>%
+  mutate(cusip6      = substr(as.character(.data[[iss_col$cusip]]), 1, 6),
+         iss_year    = as.numeric(.data[[iss_col$year]]),
+         director_id = as.character(.data[[iss_col$director_id]]))
+# some directors of 2004-2006 have no ID: use the full name instead (names are only compared within one year)
+if ("fullname" %in% names(iss)) {
+  iss$director_id <- ifelse(is.na(iss$director_id) & !is.na(iss$fullname), paste0("N_", iss$fullname), iss$director_id)
+}
+if (has_indep) {
+  iss$indep <- grepl(iss_indep_pattern, as.character(iss_raw[[iss_col$independent]]), ignore.case = TRUE)
+} else {
+  iss$indep <- NA
+}
+
+# one row per director, firm and year; then count the boards of each director in each year
+dir_year <- iss %>%
+  filter(!is.na(cusip6), !is.na(iss_year), !is.na(director_id), director_id != "") %>%
+  distinct(cusip6, iss_year, director_id, .keep_all = TRUE) %>%
+  select(cusip6, iss_year, director_id, indep) %>%
+  group_by(iss_year, director_id) %>%
+  mutate(n_boards = n_distinct(cusip6)) %>%
+  ungroup()
+
+# firm-year measures of board busyness
+board_firm <- dir_year %>%
+  group_by(cusip6, iss_year) %>%
+  summarize(board_size  = n(),
+            busy_proportion  = mean(n_boards >= busy_cutoff),
+            busy2_proportion = mean(n_boards >= 2),
+            busy4_proportion = mean(n_boards >= 4),
+            avg_boards  = mean(n_boards),
+            busy_indep  = ifelse(sum(indep) > 0, mean(n_boards[indep] >= busy_cutoff), NA_real_),
+            busy_nonind = ifelse(sum(!indep) > 0, mean(n_boards[!indep] >= busy_cutoff), NA_real_),
+            pct_indep   = ifelse(has_indep, mean(indep), NA_real_)) %>%
+  ungroup() %>%
+  filter(board_size >= 3) %>%
+  mutate(busy_major = as.numeric(busy_proportion > 0.5))
+```
+
+```{r clean-comp}
+# Cleaning of the Compustat data:
+# (1) a firm can have two records in the same fiscal year when it changes its fiscal year end: keep the later one
+# (2) a number of shares of zero or less and negative sales are impossible: set them to missing
+comp_clean <- comp %>%
+  arrange(gvkey, fyear, datadate) %>%
+  group_by(gvkey, fyear) %>%
+  slice_max(datadate, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  mutate(csho = ifelse(!is.na(csho) & csho <= 0, NA, csho),
+         sale = ifelse(!is.na(sale) & sale < 0, NA, sale))
+```
+
+```{r comp-vars}
+winsor <- function(x, p = 0.01) {
+  lo <- quantile(x, p, na.rm = TRUE)
+  hi <- quantile(x, 1 - p, na.rm = TRUE)
+  ifelse(x < lo, lo, ifelse(x > hi, hi, x))
+}
+
+comp_vars <- comp_clean %>%
+  filter(!is.na(at), at > 0) %>%
+  left_join(comp_hdr, by = "gvkey") %>%
+  mutate(cusip6  = substr(cusip, 1, 6),
+         sic_use = ifelse(!is.na(sich), sich, suppressWarnings(as.numeric(sic))),
+         sic2    = floor(sic_use / 100),
+         fin     = as.numeric(!is.na(sic_use) & sic_use >= 6000 & sic_use <= 6799),
+         dlc0    = ifelse(is.na(dlc), 0, dlc),
+         dltt0   = ifelse(is.na(dltt), 0, dltt),
+         txp0    = ifelse(is.na(txp), 0, txp),
+         txdb0   = ifelse(is.na(txdb), 0, txdb)) %>%
+  arrange(gvkey, fyear) %>%
+  group_by(gvkey) %>%
+  mutate(consecutive = (fyear - lag(fyear)) == 1,          # use last year's values only if it is the previous fiscal year
+         at_l   = ifelse(consecutive, lag(at), NA),
+         d_ca   = ifelse(consecutive, act - lag(act), NA),
+         d_cash = ifelse(consecutive, ch - lag(ch), NA),
+         d_cl   = ifelse(consecutive, lct - lag(lct), NA),
+         d_std  = ifelse(consecutive, dlc0 - lag(dlc0), NA),
+         d_tp   = ifelse(consecutive, txp0 - lag(txp0), NA),
+         d_rev  = ifelse(consecutive, sale - lag(sale), NA),
+         d_rec  = ifelse(consecutive, rect - lag(rect), NA)) %>%
+  ungroup() %>%
+  mutate(accruals   = (d_ca - d_cash) - (d_cl - d_std - d_tp) - dp,     # balance sheet accruals (as in Problem Set 9)
+         acc_scaled = accruals / at_l,
+         abs_acc    = abs(accruals / ((at + at_l) / 2)),
+         inv_a      = 1 / at_l,
+         drev_s     = (d_rev - d_rec) / at_l,
+         ppe_s      = ppegt / at_l,
+         roa        = ib / at,
+         size       = log(at),
+         lev        = (dlc0 + dltt0) / at,
+         tobinq     = (at + csho * prcc_f - ceq - txdb0) / at)
+```
+
+```{r discretionary-accruals}
+# Modified Jones model, estimated separately for every 2-digit SIC industry and fiscal year (at least 15 firms):
+# accruals / lagged assets = a0 * (1 / lagged assets) + a1 * (change in sales - change in receivables) / lagged assets
+#                            + a2 * PPE / lagged assets + e ; discretionary accruals = residual e
+da_data <- comp_vars %>%
+  filter(!is.na(acc_scaled), !is.na(inv_a), !is.na(drev_s), !is.na(ppe_s), !is.na(sic2),
+         fyear >= fy_start, fyear <= fy_end) %>%
+  mutate(acc_scaled = winsor(acc_scaled), inv_a = winsor(inv_a),
+         drev_s = winsor(drev_s), ppe_s = winsor(ppe_s),
+         key = paste(sic2, fyear))
+
+keys    <- unique(da_data$key)
+da_list <- list()
+for (g in keys) {
+  d <- filter(da_data, key == g)
+  if (nrow(d) >= 15) {
+    fit <- lm(acc_scaled ~ inv_a + drev_s + ppe_s, data = d)
+    d$da <- resid(fit)
+    da_list[[g]] <- select(d, gvkey, fyear, da)
+  }
+}
+da <- bind_rows(da_list) %>% mutate(abs_da = abs(da))
+```
+
+```{r sample-and-returns}
+# merge ISS board measures with Compustat (CUSIP + fiscal year)
+board_f <- board_firm %>% mutate(fyear = iss_year - iss_shift)
+
+panel_join <- comp_vars %>%
+  filter(fyear >= fy_start, fyear <= fy_end) %>%
+  inner_join(board_f, by = c("cusip6", "fyear"))
+# the same issuer code can belong to two Compustat firms (for example a parent and its subsidiary):
+# the board then belongs to the larger firm, so we keep the firm with the larger total assets
+n_multi_gvkey <- nrow(panel_join) - nrow(distinct(panel_join, cusip6, fyear))
+panel0 <- panel_join %>%
+  group_by(cusip6, fyear) %>%
+  slice_max(at, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  distinct(gvkey, fyear, .keep_all = TRUE)
+panel_us <- panel0 %>% filter(loc == "USA") %>% left_join(da, by = c("gvkey", "fyear"))
+
+# link to CRSP: one permno for each gvkey and fiscal year end
+panel_link <- panel_us %>%
+  left_join(link, by = join_by(gvkey, between(datadate, linkdt, linkenddt))) %>%
+  arrange(gvkey, fyear, permno) %>%
+  distinct(gvkey, fyear, .keep_all = TRUE)
+
+# 12-month cumulative abnormal return that starts 4 months after the fiscal year end (as in Problem Set 9)
+permnos <- unique(na.omit(panel_link$permno))
+ret_all <- msf %>%
+  filter(permno %in% permnos) %>%
+  left_join(msi, by = "date") %>%
+  mutate(abn_ret = ret - vwretd, ret_year = year(date), ret_month = month(date),
+         mon_idx = ret_year * 12 + ret_month) %>%
+  arrange(permno, date) %>%
+  group_by(permno) %>%
+  mutate(car12 = rollapply(abn_ret, 12, sum, align = "left", fill = NA),
+         car12 = ifelse(lead(mon_idx, 11) - mon_idx == 11, car12, NA)) %>%    # 12 consecutive months only
+  ungroup() %>%
+  select(permno, ret_year, ret_month, car12)
+
+panel <- panel_link %>%
+  mutate(start_date = datadate %m+% months(4),
+         ret_year = year(start_date), ret_month = month(start_date)) %>%
+  left_join(ret_all, by = c("permno", "ret_year", "ret_month"))
+
+panel_w <- panel %>%
+  mutate(across(c(roa, tobinq, lev, abs_da, abs_acc, car12), winsor))
+
+x_sd <- sd(panel_w$busy_proportion, na.rm = TRUE)
+n_obs   <- nrow(panel_w)
+n_firms <- n_distinct(panel_w$gvkey)
+```
+
+## Sample construction
+
+```{r table-one}
+ctrl_vars <- c("size", "lev", "board_size", if (has_indep) "pct_indep")
+funnel <- data.frame(
+  step = c("ISS firm-years with at least three directors (all years)",
+           "Matched to Compustat in the sample years",
+           "Headquarters in the United States",
+           "With ROA and all control variables",
+           "With discretionary accruals (modified Jones model)",
+           "With a 12-month abnormal return"),
+  firm_years = c(nrow(board_firm), nrow(panel0), nrow(panel_us),
+                 sum(complete.cases(panel_w[, c("roa", ctrl_vars)])),
+                 sum(complete.cases(panel_w[, c("abs_da", "roa", ctrl_vars)])),
+                 sum(complete.cases(panel_w[, c("car12", "tobinq", ctrl_vars)]))))
+kable(funnel, booktabs = TRUE, format.args = list(big.mark = ","),
+      col.names = c("Step", "Firm-years"), caption = "Sample construction")
+```
+
+The final sample has 25,946 firm-years of 2,722 different US firms. Only firms covered by ISS enter the sample, which is mostly large and mid-sized listed firms, so the results should not be generalised to small firms.
+
+**Timing of stock returns.** Annual accounting data are organised by each firm's fiscal year, but stock returns are recorded by calendar month. A fiscal year does not always end in December: one firm may end its year on 31 December and another on 30 June. The database records the fiscal year end as `datadate`. Firms need time to prepare and publish their annual report, so we start measuring the stock return four months after the fiscal year end. The *return period* is the 12-month period over which we measure the stock return of a firm. This gives investors time to receive the financial information before the return period starts. For example, if a fiscal year ends on 31 December 2020, the return period runs from May 2021 to April 2022. The four months are a timing convention: they do not guarantee that every firm has published its results by then. With this rule, the abnormal returns in the sample run from October 2003 to August 2024. The end date follows from the last fiscal year in the sample (2022). CRSP data end in December 2024, so all return periods of the sample fit inside the CRSP data; a firm-year also has no abnormal return if CRSP does not have twelve consecutive months of returns for it.
+
+## Data cleaning
+
+Raw WRDS data are not clean, so before the analysis we checked every table for the problems discussed in the data cleaning and merging lectures: duplicates, impossible values, incorrectly formatted identifiers and observations that fail to merge. Table 2 lists what we found and what we did about it. None of the problems affects more than a small part of the data, but a duplicated director or a firm matched twice would change the busy proportion of a board.
+
+```{r table-two}
+iss_chk  <- iss_raw %>%
+  mutate(cusip_chk = as.character(.data[[iss_col$cusip]]),
+         id_chk    = as.character(.data[[iss_col$director_id]]))
+n_iss_dup <- nrow(iss) - nrow(distinct(iss, cusip6, iss_year, director_id))
+comp_firms <- comp %>% distinct(gvkey) %>% left_join(comp_hdr, by = "gvkey")
+n_nonus <- sum(is.na(comp_firms$loc) | comp_firms$loc != "USA")
+board_chk <- board_f %>% filter(fyear >= fy_start, fyear <= fy_end)
+n_unmatched <- nrow(anti_join(board_chk, distinct(comp_vars, cusip6, fyear), by = c("cusip6", "fyear")))
+clean_tbl <- data.frame(
+  table = c("ISS", "ISS", "ISS", "ISS", "Compustat", "Compustat", "Compustat", "Compustat",
+            "Merge", "Merge", "Merge", "CRSP", "CRSP"),
+  problem = c("Directors without an ID (2004 to 2006)",
+              "Duplicate rows: same director, firm and year",
+              "CUSIP does not look like a CUSIP (letters and digits only)",
+              "Boards with fewer than three directors",
+              "Two records for the same firm and fiscal year",
+              "Total assets zero or negative",
+              "Number of shares zero or negative, or negative sales",
+              "Firms that are not headquartered in the US (or missing)",
+              "ISS firm-years without a Compustat firm",
+              "One issuer code matches two Compustat firms",
+              "US firm-years without a CRSP link",
+              "Missing monthly returns",
+              "Monthly returns above 500 percent"),
+  n = c(sum(is.na(iss_chk$id_chk)),
+        n_iss_dup,
+        sum(!grepl("^[0-9A-Z]{6,9}$", iss_chk$cusip_chk)),
+        nrow(filter(count(dir_year, cusip6, iss_year), n < 3)),
+        nrow(comp) - nrow(distinct(comp, gvkey, fyear)),
+        sum(comp$at <= 0, na.rm = TRUE),
+        sum(comp$csho <= 0, na.rm = TRUE) + sum(comp$sale < 0, na.rm = TRUE),
+        n_nonus,
+        n_unmatched,
+        n_multi_gvkey,
+        sum(is.na(panel_link$permno)),
+        sum(is.na(msf$ret)),
+        sum(msf$ret > 5, na.rm = TRUE)),
+  action = c("Use the director's full name as the ID", "Keep one row (distinct)", "Cannot be matched, dropped by the merge",
+             "Dropped (filter)", "Keep the later record (slice_max)", "Dropped (filter)", "Set to missing (ifelse)",
+             "Dropped (filter on loc)", "Not in the sample (anti_join check)", "Keep the larger firm (slice_max)",
+             "No abnormal return (left_join)", "No abnormal return", "Kept, winsorised at 1% and 99%"))
+clean_tbl$problem <- paste0(clean_tbl$table, ": ", clean_tbl$problem)
+clean_tbl <- clean_tbl[, c("problem", "n", "action")]
+kable(clean_tbl, booktabs = TRUE, align = c("l", "r", "l"), format.args = list(big.mark = ","),
+      col.names = c("Problem found", "N", "What we did"),
+      caption = "Data cleaning: problems found and how they were handled", position = "H")
+```
+
+```{r figure-one, fig.cap = "Percentage of ISS firm-year records for which we found the corresponding financial data in Compustat, by fiscal year"}
+comp_keys <- comp_vars %>% distinct(cusip6, fyear) %>% mutate(hit = 1)
+match_year <- board_chk %>%
+  left_join(comp_keys, by = c("cusip6", "fyear")) %>%
+  mutate(hit = ifelse(is.na(hit), 0, 1)) %>%
+  group_by(fyear) %>%
+  summarize(share = mean(hit), pct = 100 * mean(hit))
+ggplot(match_year, aes(x = fyear, y = pct)) +
+  geom_line(colour = "steelblue") +
+  geom_point(colour = "steelblue") +
+  labs(x = "Fiscal year", y = "ISS records matched (%)") +
+  theme_bw()
+```
+
+The percentage of ISS firm-year records that we can match to Compustat is 70% or more in every year (Figure 1 shows the percentage by year). The lowest percentage is in fiscal year 2006, which is the first year covered by the newer ISS table; we could not identify the reason for this dip. Matching works less well in the early years because Compustat reports the *current* CUSIP of a firm, so firms that changed their name or CUSIP after the sample year are lost; the sample therefore leans towards firms with stable identifiers. We used the first six characters of the CUSIP (the issuer code) because the older ISS table contains only six characters.
+
+# Variables and empirical design
+
+## Measuring busy directors
+
+For every director and year we count the number of ISS-covered boards on which the director sits. We call a director *busy* if the director sits on at least 3 boards. This cut-off of three follows Fich and Shivdasani (2006), who classify a board as busy if a majority of its outside directors hold three or more directorships. We apply the cut-off differently: our main measure is the **proportion of busy directors** on the board of a firm in a year (`busy_proportion`), that is, the number of busy directors divided by the number of directors, so it lies between 0 and 1 (0.10 means that 10% of the directors are busy).
+
+The cut-off of 3 boards is used in all main results. Other definitions appear only in the robustness tests of Section 5.4, to check that our results do not depend on this choice: cut-offs of two and four boards, an indicator for a *majority* of busy directors, and the average number of boards per director. ISS does not include every company, so some board positions of a director may be missing from the database. The number of boards recorded for a director may therefore be lower than the actual number of boards the director serves on. In addition, our measure of board busyness includes both independent directors and non-independent directors (Section 5.4 also reports the two groups separately).
+
+## Outcome variables
+
+* **ROA (return on assets)** = income before extraordinary items / total assets. Income before extraordinary items is the profit of the firm from its normal business, before one-off and unusual gains or losses (for example, a gain from selling a factory or the cost of a lawsuit settlement). Dividing by total assets shows how much profit the firm earns for each dollar of assets, so a higher ROA means a more profitable firm. ROA is our measure of operating performance. Many studies instead use net income divided by the average of beginning and ending total assets. The two versions are very similar; we use income before extraordinary items and year-end assets because it is simpler and keeps the first year of each firm in the sample.
+* **Absolute discretionary accruals** (`abs_da`). Accruals are the part of profit that is not backed by cash, for example sales on credit that have not been paid yet. Total accruals are, in principle, the difference between net income and operating cash flow:
+
+  Total accruals = Net income - Operating cash flow.
+
+  Total accruals are then split into two parts. *Normal accruals* are the accruals that real business activity can explain, such as changes in revenues and in property, plant and equipment (PPE). *Discretionary accruals* are the rest:
+
+  Discretionary accruals = Total accruals - Normal accruals.
+
+  The discretionary part is often seen as potentially manipulated earnings, because managers can influence it. We estimate normal accruals with the modified Jones model (Jones, 1991; Dechow, Sloan and Sweeney, 1995), separately for each 2-digit SIC industry (the industry classification of the company) and fiscal year. We take the absolute value, so a larger number means that reported profit is less reliable, that is, lower earnings quality. Technically, we do not use the cash flow statement; we compute total accruals from changes in the balance sheet, as in the accruals tutorial (change in non-cash current assets minus change in operating current liabilities minus depreciation), and scale them by lagged total assets. Missing short-term debt and taxes payable are set to zero.
+* **Tobin's Q** = (total assets + market value of equity - book equity - deferred taxes) / total assets. The market value of equity is the share price times the number of shares, and the book equity is the equity recorded in the accounts. Tobin's Q therefore compares what investors think the firm is worth with the value of its assets: a Q above 1 means that investors value the firm more than its assets. Tobin's Q is our measure of market valuation.
+* **12-month CAR (cumulative abnormal return).** The abnormal return of a month is the stock return minus the CRSP value-weighted market return, that is, the return beyond what the whole market earned. We add up these abnormal returns over twelve months, starting four months after the fiscal year end (as in Sloan, 1996, and Problem Set 9). The four-month gap gives firms time to publish their annual report and proxy statement, so the information is public when the return period starts.
+
+## Control variables and regressions
+
+**Overview.** For each outcome (ROA, discretionary accruals, Tobin's Q, CAR) we ask: *when the proportion of busy directors is higher, is the outcome on average higher or lower, after we take other factors that may also affect the outcome into account?*
+
+**Step 1: the regression.** We use an ordinary least squares (OLS) regression. It fits a line through the data and tells us how much the outcome changes, on average, when the proportion of busy directors rises. For each outcome *y* the equation is
+
+$$y_{it} = \beta \cdot BusyProportion_{it} + \gamma' X_{it} + \alpha_{industry(i)} + \delta_t + \varepsilon_{it},$$
+
+where:
+
+* $y_{it}$ is the outcome of firm *i* in year *t*, such as its ROA;
+* $BusyProportion_{it}$ is the proportion of busy directors of that firm in that year;
+* $\beta$ is the coefficient of interest: the relationship between busy directors and the outcome;
+* $X_{it}$ are the control variables (Step 2) and $\gamma$ shows their effects;
+* $\alpha_{industry(i)}$ is the effect of the industry of the firm and $\delta_t$ is the effect of the year (Step 3);
+* $\varepsilon_{it}$ is the part of the outcome that the model cannot explain.
+
+In words: the outcome of a firm in a year equals an effect of busy directors, plus the effect of the control variables, plus an industry effect, plus a year effect, plus an unexplained part. If $\beta$ is positive, a higher proportion of busy directors is associated with a higher outcome; if it is negative, with a lower outcome. This describes a relationship and is not proof that busy directors caused the change.
+
+The busyness hypothesis (H1a) predicts the following signs of $\beta$:
+
+* ROA: negative (busy directors may lower profitability);
+* absolute discretionary accruals: positive (larger accruals mean lower earnings quality);
+* Tobin's Q: negative (busy directors may lower the valuation of the firm).
+
+The experience hypothesis (H1b) predicts the reverse: a positive $\beta$ for ROA and Tobin's Q, and a negative $\beta$ for absolute discretionary accruals.
+
+**Step 2: control variables.** A firm's outcomes are affected by many factors besides busy directors. For example, larger firms may perform differently from smaller firms, and firms with more debt face different financial risks. If we ignored these factors, we could wrongly attribute their effects to board busyness. A *control variable* is another factor (a firm characteristic) that we include in the regression because it might also affect the outcome. This lets us examine the relationship between busy directors and the outcome while taking these other characteristics into account. Our controls are:
+
+* firm size: the log of total assets (`size`). Total assets show how much the firm owns, and the logarithm reduces the influence of very large firms;
+* leverage: total debt relative to total assets, which shows how much a firm relies on borrowed money;
+* board size: the number of directors, because boards of different sizes may work differently;
+* the proportion of independent directors: directors with no other ties to the firm, as classified by ISS, who may supervise managers differently.
+
+Some regressions have one extra control variable:
+
+* the Tobin's Q regression also controls for ROA (profitable firms tend to have a higher Q);
+* the discretionary accruals regression also controls for ROA (accruals are related to how profitable a firm is);
+* the CAR regression also controls for Tobin's Q (stock returns are related to how highly the firm is already valued);
+* the ROA regression has no extra control, because ROA is the outcome there.
+
+No regression includes both ROA and Tobin's Q as extra controls.
+
+**Step 3: fixed effects.** Firms in different industries often have different levels of performance, and outcomes can also be affected by events in particular years, such as the 2008 financial crisis. To account for this, we include industry and fiscal-year fixed effects. Fixed effects are sets of dummy variables, made with `factor()`, which take the value 1 when a firm belongs to a group (for example, an industry) and 0 otherwise.
+
+* **Industry fixed effects** ($\alpha$) account for average differences between industries, using the first two digits of the SIC industry code of the firm. For example, banks and software firms have very different levels of ROA.
+* **Fiscal-year fixed effects** ($\delta$) account for events and conditions that affect all firms in the same year, such as the 2008 financial crisis.
+
+They help ensure that the estimated relationship between busy directors and the outcomes does not simply reflect differences between industries or events that affect all firms in a year. They do not remove every possible source of bias.
+
+**Step 4: winsorising.** Winsorising is a way of dealing with unusually large or small numbers. Values below the 1st percentile and above the 99th percentile are replaced by those percentiles, so that a few extreme values do not have too much influence on the results. We winsorise all continuous outcomes and leverage.
+
+**Step 5: financial firms (H2).** To test whether the relationship between busy directors and firm outcomes is different for financial firms, we add an interaction term to the regression. This term is calculated by multiplying the proportion of busy directors by an indicator that equals 1 for financial firms and 0 for other firms. The interaction term shows whether the relationship between busy directors and firm outcomes is stronger, weaker or different in direction for financial firms compared with other firms.
+
+We do not include the financial-firm indicator separately because industry fixed effects already account for differences between industries. We identify financial firms using their SIC codes. A firm is classified as financial if its SIC code is between 6000 and 6799, covering banks, insurance companies, brokers, real estate firms and similar businesses. We use SIC codes instead of NAICS codes because SIC codes are available for more firms in Compustat. In the code, the indicator `fin` is created with one `mutate` and `ifelse`.
+
+We cannot test H2 using discretionary accruals because this measure is unavailable for most financial firms. This is because the balance sheets of financial firms generally do not separate assets and liabilities into current and non-current categories in the same way as other firms, which makes the accruals calculation difficult. Therefore, we test H2 using only three outcomes: ROA, Tobin's Q and CAR.
+
+**Step 6: standard errors.** A standard error tells us how much uncertainty there is around an estimated result; a smaller standard error generally means a more precise estimate. The main standard errors are the ordinary OLS standard errors. In Section 5.4 we also use *clustered standard errors*, clustered by firm, which account for the fact that observations of the same firm in different years may be related to each other.
+
+# Results
+
+## Descriptive statistics
+
+Table 3 reports the descriptive statistics of the final sample. Figures 2 to 4 then show how busy directors are distributed across firm-years, how they changed over time and how the outcomes vary with them.
+
+```{r table-three}
+desc_vars <- c(busy_proportion = "Proportion of busy directors", busy4_proportion = "Proportion with 4+ boards (robustness)",
+               busy_major = "Majority busy (indicator)", avg_boards = "Average boards per director",
+               board_size = "Board size", roa = "ROA", abs_da = "Absolute discretionary accruals",
+               tobinq = "Tobin's Q", car12 = "12-month CAR",
+               size = "Log of total assets", lev = "Leverage", fin = "Financial firm (indicator)")
+if (has_indep) desc_vars <- c(desc_vars, pct_indep = "Proportion of independent directors")
+
+desc <- panel_w %>%
+  select(all_of(names(desc_vars))) %>%
+  pivot_longer(everything(), names_to = "variable", values_to = "value") %>%
+  group_by(variable) %>%
+  summarize(N = sum(!is.na(value)), Mean = mean(value, na.rm = TRUE), SD = sd(value, na.rm = TRUE),
+            P25 = quantile(value, 0.25, na.rm = TRUE), Median = median(value, na.rm = TRUE),
+            P75 = quantile(value, 0.75, na.rm = TRUE)) %>%
+  ungroup()
+desc <- desc[match(names(desc_vars), desc$variable), ]
+desc$variable <- unname(desc_vars)
+kable(desc, booktabs = TRUE, digits = 3, format.args = list(big.mark = ","),
+      col.names = c("Variable", "N", "Mean", "SD", "P25", "Median", "P75"),
+      caption = "Descriptive statistics of the final sample", position = "H")
+```
+
+```{r figure-two, fig.height = 2.2, fig.cap = "Number of firm-years by percentage of busy directors on the board (each bar covers 5 percentage points; dashed line: mean)"}
+fig_hist <- ggplot(panel_w, aes(x = busy_proportion)) +
+  geom_histogram(binwidth = 0.05, boundary = 0, fill = "steelblue", colour = "white") +
+  geom_vline(xintercept = mean(panel_w$busy_proportion, na.rm = TRUE), linetype = 2) +
+  scale_x_continuous(labels = scales::percent) +
+  labs(x = "Percentage of directors on the board who sit on 3 or more boards", y = "Number of firm-years") +
+  theme_bw()
+fig_hist
+```
+
+Figure 2 is a histogram, a chart that shows how the values of a variable are spread out. For each firm-year (one firm in one fiscal year), the percentage of busy directors is calculated separately. The histogram groups these percentages into ranges of 5 percentage points, and the height of each bar is the number of firm-years in that range. The sample has 25,946 firm-years in total, so one bar can be very tall: 51% of the firm-years (13,338) have no busy director at all, and they make up almost all of the first bar. On average, 8.8% of the directors of a board are busy (a proportion of 0.088, with a standard deviation of 0.116; the standard deviation describes how spread out the values are around the average, so a larger one means that the proportion varies more across firm-years), and 0.5% of the firm-years have a board with a majority of busy directors.
+
+```{r figure-three, fig.cap = "Average percentage of busy directors on the board by fiscal year, financial firms and non-financial firms"}
+trend <- panel_w %>%
+  mutate(group = ifelse(fin == 1, "Financial firms", "Non-financial firms")) %>%
+  group_by(fyear, group) %>%
+  summarize(avg_busy = mean(busy_proportion, na.rm = TRUE)) %>%
+  ungroup()
+fig_trend <- ggplot(trend, aes(x = fyear, y = avg_busy, colour = group)) +
+  geom_line() +
+  geom_point() +
+  scale_color_brewer(palette = "Set1") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = "Fiscal year", y = "Average % of\nbusy directors", colour = NULL) +
+  theme_bw() + theme(legend.position = "bottom")
+fig_trend
+```
+
+Figure 3 shows how the average proportion of busy directors changed between 2003 and 2022: for each fiscal year, the percentages of the firms are averaged separately for financial and non-financial firms. A falling line means that boards became less busy over time. Board busyness fell over the sample period, from about 13% to 8% in non-financial firms and from about 11% to 6% in financial firms, and it was lower in financial firms than in non-financial firms in every year.
+
+```{r figure-four, fig.height = 3.1, fig.cap = "Average outcome of firms with different percentages of busy directors. Dots are averages; vertical lines are 95 percent confidence intervals; no controls (unadjusted); n = number of firm-years"}
+panel_g <- panel_w %>%
+  mutate(busy_group = cut(busy_proportion, breaks = c(-Inf, 0, 0.25, 0.5, Inf),
+                          labels = c("No busy\ndirectors", "Up to 25%\nbusy", "25% to 50%\nbusy", "Over 50%\nbusy")))
+grp_n <- table(panel_g$busy_group)
+grp_labels <- paste0(names(grp_n), "\n(n = ", format(as.integer(grp_n), big.mark = ",", trim = TRUE), ")")
+grp <- panel_g %>%
+  mutate(busy_group = factor(busy_group, levels = names(grp_n), labels = grp_labels)) %>%
+  select(busy_group, roa, tobinq, abs_da, car12) %>%
+  pivot_longer(-busy_group, names_to = "outcome", values_to = "value") %>%
+  filter(!is.na(value), !is.na(busy_group)) %>%
+  group_by(busy_group, outcome) %>%
+  summarize(mean_value = mean(value), se = sd(value) / sqrt(n())) %>%
+  ungroup() %>%
+  mutate(outcome = case_when(outcome == "roa" ~ "ROA (profitability)", outcome == "tobinq" ~ "Tobin's Q (market valuation)",
+                             outcome == "abs_da" ~ "Abs. discretionary accruals\n(higher = lower earnings quality)",
+                             TRUE ~ "12-month CAR (abnormal stock return)"),
+         outcome = factor(outcome, levels = c("ROA (profitability)", "Abs. discretionary accruals\n(higher = lower earnings quality)",
+                                              "Tobin's Q (market valuation)", "12-month CAR (abnormal stock return)")))
+fig_groups <- ggplot(grp, aes(x = busy_group, y = mean_value)) +
+  geom_errorbar(aes(ymin = mean_value - 1.96 * se, ymax = mean_value + 1.96 * se), width = 0.2) +
+  geom_point(size = 2, colour = "steelblue") +
+  facet_wrap(~ outcome, scales = "free_y") +
+  labs(x = "Percentage of busy directors on the board", y = "Average outcome value") +
+  theme_bw() + theme(axis.text.x = element_text(size = 7))
+fig_groups
+```
+
+Figure 4 compares the average outcomes of firm-years in four groups defined by the percentage of busy directors on the board. The dots are the group averages. The vertical black lines are error bars (95 percent confidence intervals): they show the uncertainty around each average, and a longer line means a less precise average. ROA rises with the percentage of busy directors, while Tobin's Q and absolute discretionary accruals are lower in the groups with more busy directors (lower accruals mean higher earnings quality); the 12-month CAR shows no clear pattern. The Tobin's Q pattern is the opposite of the pooled regression result in Table 4, which shows that the simple averages and the regressions can disagree once other differences between firms are taken into account. The figure is only descriptive, not proof that busy directors cause the outcomes: the averages do not control for firm size, industry or year, which the regressions below do, so the pattern in the figure can differ from the regression results. Firms in the group with more than 50% busy directors are few (139 firm-years), which is why their confidence intervals are wide.
+
+## Main results: all US firms
+
+```{r models-main}
+ctrl <- c("size", "lev", "board_size", if (has_indep) "pct_indep")
+fe_terms <- "factor(sic2) + factor(fyear)"
+
+make_formula <- function(y, x, extra = NULL, interact_fin = FALSE) {
+  rhs <- c(x, if (interact_fin) paste0(x, ":fin"), extra, ctrl, fe_terms)
+  as.formula(paste(y, "~", paste(rhs, collapse = " + ")))
+}
+
+lab_map <- c(busy_proportion = "Proportion of busy directors", "busy_proportion:fin" = "Busy proportion x Financial firm",
+             roa = "ROA", tobinq = "Tobin's Q", size = "Log(assets)", lev = "Leverage",
+             board_size = "Board size", pct_indep = "Proportion independent")
+
+star_table <- function(models, title, dep_labels, se = NULL) {
+  used <- unique(unlist(map(models, function(m) names(coef(m)))))
+  keep_names <- names(lab_map)[names(lab_map) %in% used]
+  pat <- paste0("^", keep_names, "$")
+  n <- length(models)
+  stargazer(models, header = FALSE, type = star_type, title = title, table.placement = "H", dep.var.labels = dep_labels,
+            keep = pat, order = pat, covariate.labels = unname(lab_map[keep_names]),
+            se = se, omit.stat = c("f", "ser"), no.space = TRUE, font.size = "footnotesize",
+            add.lines = list(c("Industry fixed effects", rep("Yes", n)),
+                             c("Year fixed effects", rep("Yes", n))))
+}
+
+m_roa <- lm(make_formula("roa",    "busy_proportion"),                    data = panel_w)
+m_q   <- lm(make_formula("tobinq", "busy_proportion", extra = "roa"),     data = panel_w)
+m_da  <- lm(make_formula("abs_da", "busy_proportion", extra = "roa"),     data = panel_w)
+m_car <- lm(make_formula("car12",  "busy_proportion", extra = "tobinq"),  data = panel_w)
+main_models <- list(m_roa, m_da, m_q, m_car)
+
+get_cf <- function(m, term) {
+  cf <- summary(m)$coefficients[term, ]
+  list(est = unname(cf[1]), se = unname(cf[2]), p = unname(cf[4]))
+}
+sig <- function(p) ifelse(p < 0.01, "statistically significant at the 1% level",
+                          ifelse(p < 0.05, "statistically significant at the 5% level",
+                                 ifelse(p < 0.10, "significant only at the 10% level", "not statistically significant")))
+pfmt <- function(p) ifelse(p < 0.001, "p < 0.001", paste0("p = ", round(p, 3)))
+cf_roa <- get_cf(m_roa, "busy_proportion"); cf_q <- get_cf(m_q, "busy_proportion")
+cf_da  <- get_cf(m_da, "busy_proportion");  cf_car <- get_cf(m_car, "busy_proportion")
+```
+
+```{r table-four, results = 'asis'}
+star_table(main_models, "Busy directors, performance, earnings quality and market valuation (all US firms)",
+           c("ROA", "Abs. disc. accruals", "Tobin's Q", "12-month CAR"))
+```
+
+**Reading the results.** Each regression examines the relationship between the proportion of busy directors and one firm outcome. Table 4 shows four regressions, one in each column, and each column uses a different outcome.
+
+* The **coefficient** is the most important number. It tells us whether the outcome tends to go up or down when the proportion of busy directors rises, taking the control variables into account. A positive coefficient means the outcome tends to be higher; a negative coefficient means it tends to be lower. For example, a positive coefficient for ROA means that firms with a higher proportion of busy directors tend to be more profitable. Technically, the coefficient is the estimated change in the outcome when the proportion of busy directors rises from 0 to 1 (from no busy directors to all directors being busy), which is why the sizes below are also given for a smaller change.
+* The **standard error**, in brackets in the tables, shows how much uncertainty there is around the coefficient; a smaller standard error generally means a more precise estimate.
+* The **p-value** shows how likely it would be to see such a coefficient by chance if there were no relationship. A p-value below 0.05 is called *statistically significant at the 5% level*. This is evidence of a relationship, but not proof that one thing causes the other.
+* The **stars** next to a coefficient show the significance level: `***` means significant at the 1% level, `**` at the 5% level and `*` at the 10% level. No star means the result is not significant at the 10% level.
+
+Now we go through the four results. **Performance.** In the ROA regression the coefficient of the proportion of busy directors is 0.0171 (standard error 0.0042, p < 0.001), which is statistically significant at the 1% level: a one standard deviation higher proportion of busy directors (0.12) goes with an ROA that is 0.002 higher. **Earnings quality.** For absolute discretionary accruals the coefficient is -0.0138 (p = 0.002, statistically significant at the 1% level); smaller absolute discretionary accruals mean higher earnings quality, so a negative coefficient suggests that firms with busier boards tend to have higher earnings quality. **Valuation.** For Tobin's Q the coefficient is 0.2106 (p < 0.001, statistically significant at the 1% level), which means a Tobin's Q that is 0.0244 higher for a one standard deviation higher proportion. **Future returns.** For the 12-month abnormal return the coefficient is 0.025 (p = 0.189, not statistically significant).
+
+```{r main-summary}
+n_adverse     <- sum(c(cf_roa$est < 0, cf_q$est < 0, cf_da$est > 0))
+n_adverse_sig <- sum(c(cf_roa$est < 0 & cf_roa$p < 0.05, cf_q$est < 0 & cf_q$p < 0.05,
+                       cf_da$est > 0 & cf_da$p < 0.05))
+n_favour_sig  <- sum(c(cf_roa$est > 0 & cf_roa$p < 0.05, cf_q$est > 0 & cf_q$p < 0.05,
+                       cf_da$est < 0 & cf_da$p < 0.05))
+verdict_main <- if (n_adverse_sig >= 2 && n_favour_sig == 0) {
+  "The results are more consistent with the busyness hypothesis (H1a) than with the experience hypothesis (H1b): firms with busier boards have lower performance or valuation, or lower earnings quality."
+} else if (n_favour_sig >= 2 && n_adverse_sig == 0) {
+  "The results are more consistent with the experience hypothesis (H1b) than with the busyness hypothesis (H1a): firms with busier boards tend to have better performance, higher valuation or higher earnings quality."
+} else if (n_adverse_sig == 0 && n_favour_sig == 0) {
+  "We find no significant relation between board busyness and performance, valuation or earnings quality, so we cannot distinguish between the busyness hypothesis and the experience hypothesis."
+} else {
+  "The evidence is mixed: some outcomes point towards the busyness hypothesis and others towards the experience hypothesis."
+}
+```
+
+The results are more consistent with the experience hypothesis (H1b) than with the busyness hypothesis (H1a): firms with busier boards tend to have better performance, higher valuation or higher earnings quality. This refers to the pooled regressions in Table 4; Section 5.5 shows whether it also holds when each firm is compared with itself over time. Of the three outcomes that we use to test H1 (ROA, discretionary accruals and Tobin's Q), none points in the direction predicted by the busyness hypothesis, and all three point in the direction predicted by the experience hypothesis and are significant at the 5% level. In terms of size, a ten percentage point higher proportion of busy directors goes with an ROA that is 0.0017 higher and a Tobin's Q that is 0.021 higher. A coefficient that is not significant does not prove that the true effect is zero; it only means that we cannot distinguish it from zero. Figure 5 shows the same four coefficients in standard deviations of the outcome, so that their size can be compared. Because these are associations, they do not show that busy directors *cause* the differences; Section 6 discusses this.
+
+```{r figure-five, fig.cap = "Relationship between board busyness and firm outcomes, all US firms. Dots show the estimated change in each outcome when the proportion of busy directors is one standard deviation higher; the change is measured in standard deviations of that outcome. Vertical lines are 95 percent confidence intervals; the dashed line at zero means no relationship (above zero: positive, below zero: negative)"}
+out_names <- c("ROA", "Abs. disc. accruals", "Tobin's Q", "12-month CAR")
+out_sd <- c(sd(panel_w$roa, na.rm = TRUE), sd(panel_w$abs_da, na.rm = TRUE),
+            sd(panel_w$tobinq, na.rm = TRUE), sd(panel_w$car12, na.rm = TRUE))
+coef_plot <- NULL
+for (i in 1:4) {
+  tt <- tidy(main_models[[i]], conf.int = TRUE) %>% filter(term == "busy_proportion")
+  tt$outcome <- out_names[i]
+  tt$est_std <- tt$estimate * x_sd / out_sd[i]
+  tt$lo_std  <- tt$conf.low * x_sd / out_sd[i]
+  tt$hi_std  <- tt$conf.high * x_sd / out_sd[i]
+  coef_plot <- bind_rows(coef_plot, tt)
+}
+coef_plot$outcome <- factor(coef_plot$outcome, levels = out_names)
+fig_coef <- ggplot(coef_plot, aes(x = outcome, y = est_std)) +
+  geom_hline(yintercept = 0, linetype = 2, colour = "darkgrey") +
+  geom_errorbar(aes(ymin = lo_std, ymax = hi_std), width = 0.15) +
+  geom_point(size = 2.5, colour = "steelblue") +
+  labs(x = NULL, y = "Estimated change in outcome\n(standard deviations)") +
+  theme_bw()
+fig_coef
+```
+
+Figure 5 summarises the four regressions in one picture. Each blue dot is the estimated relationship between busy directors and one outcome, and the vertical line is its 95% confidence interval, which shows the uncertainty around the estimate. The dashed line at zero means no relationship. If a confidence interval crosses the zero line, the result is not statistically significant at the 5% level; this is why the CAR result is not significant.
+
+## Financial firms
+
+```{r models-fin}
+m_roa_f <- lm(make_formula("roa",    "busy_proportion", interact_fin = TRUE),                    data = panel_w)
+m_q_f   <- lm(make_formula("tobinq", "busy_proportion", extra = "roa", interact_fin = TRUE),     data = panel_w)
+m_car_f <- lm(make_formula("car12",  "busy_proportion", extra = "tobinq", interact_fin = TRUE),  data = panel_w)
+fin_models <- list(m_roa_f, m_q_f, m_car_f)
+
+sum_effect <- function(m) {
+  b <- coef(m); V <- vcov(m)
+  est <- unname(b["busy_proportion"] + b["busy_proportion:fin"])
+  se  <- unname(sqrt(V["busy_proportion", "busy_proportion"] + V["busy_proportion:fin", "busy_proportion:fin"] +
+                       2 * V["busy_proportion", "busy_proportion:fin"]))
+  c(estimate = est, se = se, p = 2 * pt(-abs(est / se), df = m$df.residual))
+}
+eff_tbl <- data.frame(
+  outcome = c("ROA", "Tobin's Q", "12-month CAR"),
+  nonfin  = sapply(fin_models, function(m) unname(coef(m)["busy_proportion"])),
+  interaction = sapply(fin_models, function(m) unname(coef(m)["busy_proportion:fin"])),
+  p_interaction = sapply(fin_models, function(m) unname(summary(m)$coefficients["busy_proportion:fin", 4])),
+  fin_total = unname(sapply(fin_models, function(m) sum_effect(m)["estimate"])),
+  p_fin_total = unname(sapply(fin_models, function(m) sum_effect(m)["p"])),
+  row.names = NULL)
+n_fin <- sum(panel_w$fin == 1, na.rm = TRUE)
+n_fin_da <- sum(panel_w$fin == 1 & !is.na(panel_w$abs_da))
+n_fin_firms <- n_distinct(panel_w$gvkey[panel_w$fin == 1])
+```
+
+```{r table-five, results = 'asis'}
+star_table(fin_models, "Busy directors in financial firms (interaction with an indicator for SIC 6000-6799)",
+           c("ROA", "Tobin's Q", "12-month CAR"))
+```
+
+```{r verdict-h2}
+h2_roa     <- eff_tbl$interaction[1] < 0 & eff_tbl$p_interaction[1] < 0.10
+h2_q       <- eff_tbl$interaction[2] < 0 & eff_tbl$p_interaction[2] < 0.10
+h2_q_opp   <- eff_tbl$interaction[2] > 0 & eff_tbl$p_interaction[2] < 0.10
+verdict_h2 <- if (h2_roa && h2_q) {
+  "Both interactions are negative and significant at the 10% level, which supports H2."
+} else if (h2_roa && h2_q_opp) {
+  "The evidence on H2 is therefore mixed. For ROA the interaction is negative and significant, as H2 predicts: the positive relation found in other firms is absent in financial firms. For Tobin's Q, however, the interaction is positive and significant, which is the opposite of H2."
+} else if (h2_roa || h2_q) {
+  "One of the two interactions is negative and significant at the 10% level, which supports H2 for that outcome only."
+} else if (h2_q_opp) {
+  "Neither interaction supports H2 and the Tobin's Q interaction is positive and significant, which is the opposite of H2."
+} else {
+  "Neither of the two interactions is both negative and significant, so we find no support for H2."
+}
+verdict_h2_short <- if (h2_roa && h2_q) {
+  "For financial firms the evidence supports H2."
+} else if (h2_roa && h2_q_opp) {
+  "For financial firms the evidence on H2 is mixed: the relation with ROA is weaker, as predicted, but the relation with Tobin's Q is stronger."
+} else if (h2_roa || h2_q) {
+  "For financial firms the evidence supports H2 for one of the two outcomes."
+} else {
+  "For financial firms we find no support for H2."
+}
+```
+
+```{r table-six}
+eff_show <- eff_tbl
+eff_show[, c("nonfin", "interaction", "fin_total")] <- lapply(eff_show[, c("nonfin", "interaction", "fin_total")], function(v) sprintf("%.4f", v))
+eff_show$p_interaction <- ifelse(eff_tbl$p_interaction < 0.001, "under 0.001", sprintf("%.3f", eff_tbl$p_interaction))
+eff_show$p_fin_total <- ifelse(eff_tbl$p_fin_total < 0.001, "under 0.001", sprintf("%.3f", eff_tbl$p_fin_total))
+kable(eff_show, booktabs = TRUE, align = c("l", "r", "r", "r", "r", "r"), row.names = FALSE,
+      col.names = c("Outcome", "Effect, other firms", "Interaction", "p (interaction)",
+                    "Effect, financial firms", "p (financial total)"),
+      caption = "Effect of the proportion of busy directors for financial and other firms", position = "H")
+```
+
+The sample contains 5,300 firm-years of 580 financial firms (SIC codes 6000 to 6799). Only 627 of them have discretionary accruals, which confirms that earnings quality based on accruals cannot be studied for financial firms in the same way. This section asks one question: *do busy directors have a different relationship with firm outcomes in financial firms (banks, insurers, brokers) than in other firms (for example technology, manufacturing and retail firms)?* To answer it, the regressions include an interaction term, which allows the relationship to differ between the two groups.
+
+Reading the tables: in Table 5, the row for the proportion of busy directors shows the relationship for non-financial firms, and the row "Busy proportion x Financial firm" (the interaction term) shows how much this relationship changes for financial firms. Table 6 makes this easier: it adds the two numbers and shows the estimated relationship for each group directly (for financial firms, the main coefficient plus the interaction coefficient). In Table 6, the p-value of the interaction tests whether the two groups differ from each other, and the other p-value tests whether the relationship for financial firms is different from zero.
+
+ The interaction term is -0.0234 for ROA (p = 0.018), 0.9335 for Tobin's Q (p < 0.001) and 0.0076 for the abnormal return (p = 0.865). H2 predicts negative interactions for ROA and Tobin's Q. The evidence on H2 is therefore mixed. For ROA the interaction is negative and significant, as H2 predicts: the positive relation found in other firms is absent in financial firms. For Tobin's Q, however, the interaction is positive and significant, which is the opposite of H2. Tobin's Q of financial firms is computed with the same formula as for other firms, but most of their liabilities are deposits and other financial liabilities, so their assets and liabilities are not comparable and the level and the variation of Q are not directly comparable with those of other firms; we therefore read the Tobin's Q interaction with caution. Figure 6 shows the implied effects.
+
+**The result for financial firms depends on the method.** The interaction model forces financial and other firms to share the same coefficients for the controls and the same fixed effects, and only lets the effect of busy directors differ. In Section 5.5 (Table 11) we instead run separate regressions for financial firms and for other firms, so that everything can differ between the two groups. The two methods do not give the same answer for ROA: in the interaction model the implied ROA relation for financial firms is close to zero, while in the separate regression for financial firms it is positive and significant. We therefore treat the financial-firm results, especially for ROA, with caution and do not rely on one method alone.
+
+```{r figure-six, fig.cap = "Relationship between board busyness and firm outcomes, financial firms (red) and non-financial firms (blue). Dots show the estimated change in each outcome when the proportion of busy directors is one standard deviation higher, in standard deviations of that outcome. Vertical lines are 95 percent confidence intervals; the dashed line at zero means no relationship"}
+fin_out <- c("ROA", "Tobin's Q", "12-month CAR")
+fin_sd  <- c(sd(panel_w$roa, na.rm = TRUE), sd(panel_w$tobinq, na.rm = TRUE),
+             sd(panel_w$car12, na.rm = TRUE))
+eff_plot <- NULL
+for (i in 1:3) {
+  m  <- fin_models[[i]]
+  b  <- summary(m)$coefficients["busy_proportion", ]
+  tf <- sum_effect(m)
+  eff_plot <- bind_rows(eff_plot, data.frame(
+    outcome = fin_out[i],
+    group   = c("Non-financial firms", "Financial firms"),
+    est     = c(unname(b[1]), unname(tf["estimate"])),
+    se      = c(unname(b[2]), unname(tf["se"]))))
+}
+eff_plot$outcome <- factor(eff_plot$outcome, levels = fin_out)
+eff_plot$est_std <- eff_plot$est * x_sd / fin_sd[as.integer(eff_plot$outcome)]
+eff_plot$lo_std  <- (eff_plot$est - 1.96 * eff_plot$se) * x_sd / fin_sd[as.integer(eff_plot$outcome)]
+eff_plot$hi_std  <- (eff_plot$est + 1.96 * eff_plot$se) * x_sd / fin_sd[as.integer(eff_plot$outcome)]
+fig_fin <- ggplot(eff_plot, aes(x = outcome, y = est_std, colour = group)) +
+  geom_hline(yintercept = 0, linetype = 2, colour = "darkgrey") +
+  geom_errorbar(aes(ymin = lo_std, ymax = hi_std), width = 0.15, position = position_dodge(width = 0.4)) +
+  geom_point(size = 2.5, position = position_dodge(width = 0.4)) +
+  scale_color_brewer(palette = "Set1") +
+  labs(x = NULL, y = "Change in outcome\n(standard deviations)", colour = NULL) +
+  theme_bw() + theme(legend.position = "bottom")
+fig_fin
+```
+
+Figure 6 shows the estimates of Table 6. Red dots are financial firms and blue dots are non-financial firms. The vertical lines are 95% confidence intervals, and the dashed line at zero means no relationship. If a line crosses the zero line, the estimate is not statistically significant at the 5% level. For ROA, the relationship is positive and significant for non-financial firms but not for financial firms. For Tobin's Q, it is positive and significant for financial firms but not for non-financial firms. For the 12-month CAR, neither group has a significant relationship. The relationship for non-financial firms in Figure 6 is smaller than in Table 4 (and not significant for Tobin's Q) because the interaction model is a different specification: the interaction term takes up the difference between the two groups, so the main coefficient describes non-financial firms only. These results illustrate that the relationship between busy directors and firm outcomes can differ between financial and other firms.
+
+## Robustness
+
+In this section we check whether our main findings stay similar when we measure busy directors differently and when we change the statistical method. Such checks are called *robustness checks*: they show whether the results depend too much on one particular choice.
+
+**First check: other measures of busy directors (Table 7).** In the main analysis a director is busy if the director sits on three or more boards. Here we repeat the regressions with other measures:
+
+* two or more boards, and four or more boards (instead of three);
+* a *majority busy* indicator, which is 1 if more than half of the directors of the board are busy and 0 otherwise;
+* the average number of boards per director;
+* the proportion of busy directors among independent directors only, and among the other directors only.
+
+**Second check: clustered standard errors (Table 8).** In the main analysis we use ordinary OLS standard errors. Here, where the package is available, we recompute the standard errors of the main regressions clustering by firm. The same firm appears in several years, and its observations may be related to each other (for example, its management style may stay similar). Clustered standard errors take this into account when judging how precise an estimate is. The coefficients stay the same; only the standard errors and p-values can change, so a result can become less significant.
+
+```{r table-seven}
+measures <- c(busy_proportion = "Proportion busy (3+ boards)", busy2_proportion = "Proportion busy (2+ boards)",
+              busy4_proportion = "Proportion busy (4+ boards)", busy_major = "Majority busy (indicator)",
+              avg_boards = "Average number of boards",
+              busy_indep = "Proportion busy, independent directors only",
+              busy_nonind = "Proportion busy, other directors only")
+outcomes <- c(roa = "ROA", abs_da = "Abs. disc. accruals", tobinq = "Tobin's Q", car12 = "12-month CAR")
+rob <- data.frame()
+for (x in names(measures)) {
+  for (y in names(outcomes)) {
+    extra <- switch(y, tobinq = "roa", abs_da = "roa", car12 = "tobinq", NULL)
+    m <- lm(make_formula(y, x, extra = extra), data = panel_w)
+    cf <- summary(m)$coefficients[x, ]
+    rob <- bind_rows(rob, data.frame(measure = measures[[x]], outcome = outcomes[[y]],
+                                     estimate = unname(cf[1]), se = unname(cf[2]), p = unname(cf[4]),
+                                     n = nobs(m)))
+  }
+}
+rob <- rob %>%
+  mutate(stars = ifelse(p < 0.01, "***", ifelse(p < 0.05, "**", ifelse(p < 0.10, "*", ""))),
+         cell = paste0(round(estimate, 4), stars, " (", round(se, 4), ")"))
+rob_wide <- rob %>% select(measure, outcome, cell) %>%
+  pivot_wider(names_from = outcome, values_from = cell)
+kable(rob_wide, booktabs = TRUE, col.names = c("Measure of busy directors", unname(outcomes)),
+      caption = "Alternative measures of busy directors: coefficient (standard error); * p<0.10, ** p<0.05, *** p<0.01",
+      position = "H")
+n_rob_tot <- sum(rob$outcome != "12-month CAR")
+n_rob_adverse_sig <- sum((rob$outcome %in% c("ROA", "Tobin's Q") & rob$estimate < 0 & rob$p < 0.05) |
+                         (rob$outcome == "Abs. disc. accruals" & rob$estimate > 0 & rob$p < 0.05))
+n_rob_fav_sig <- sum((rob$outcome %in% c("ROA", "Tobin's Q") & rob$estimate > 0 & rob$p < 0.05) |
+                     (rob$outcome == "Abs. disc. accruals" & rob$estimate < 0 & rob$p < 0.05))
+```
+
+Among the 21 coefficients for ROA, discretionary accruals and Tobin's Q in Table 7, 0 have the sign predicted by the busyness hypothesis and are significant at the 5% level, while 13 have the sign predicted by the experience hypothesis and are significant at the 5% level. This suggests that the main findings are not driven by one definition of a busy director. The majority indicator is the weakest measure, probably because very few boards have a busy majority (Table 3).
+
+```{r table-eight, results = 'asis', eval = requireNamespace("sandwich", quietly = TRUE)}
+cluster_se <- function(m, data) {
+  cl <- data$gvkey[as.integer(rownames(m$model))]
+  sqrt(diag(sandwich::vcovCL(m, cluster = cl)))
+}
+se_list <- map(main_models, cluster_se, data = panel_w)
+cl_est <- sapply(main_models, function(m) unname(coef(m)["busy_proportion"]))
+cl_se  <- sapply(se_list, function(v) unname(v["busy_proportion"]))
+cl_p   <- 2 * pnorm(-abs(cl_est / cl_se))
+star_table(main_models, "Main regressions with standard errors clustered by firm",
+           c("ROA", "Abs. disc. accruals", "Tobin's Q", "12-month CAR"), se = se_list)
+```
+
+Because clustered standard errors are usually larger than ordinary standard errors, significance levels can be lower than in Table 4. With clustered standard errors the p-values of the proportion of busy directors are p = 0.021 for ROA, p = 0.062 for Tobin's Q, p = 0.008 for absolute discretionary accruals and p = 0.143 for the 12-month abnormal return. Of the three outcomes used to test H1, 2 remain significant at the 5% level and 3 at the 10% level. Individually, the relation with ROA is statistically significant at the 5% level, with absolute discretionary accruals statistically significant at the 1% level, with Tobin's Q significant only at the 10% level and with the 12-month abnormal return not statistically significant. Overall, the robustness checks support the pooled results in Table 4 in direction, although the evidence is weaker for Tobin's Q once clustered standard errors are used.
+
+## Additional tests: lagged busyness, firm fixed effects and non-linearity
+
+The main regressions compare different firms, so they cannot separate the effect of busy directors from lasting differences between firms. For example, a successful firm may attract directors who are in demand elsewhere and also perform well (*reverse causality*: good performance leads to busy directors, and not the other way round). We therefore run three additional tests with the same controls. Their purpose is to check whether the positive relations of Section 5.2 are still there when we look at a firm over time.
+
+* **Lagged busyness.** We use the proportion of busy directors of the *previous* fiscal year, so that busyness is measured before the outcome.
+* **Firm fixed effects.** We add a fixed effect for every firm, so that each firm is compared with itself over time and only changes within a firm are used. We estimate this by subtracting the firm average and the fiscal-year average from every variable, which applies the demeaning idea of the statistical analysis lecture to firms and years. We repeat the subtraction 25 times because the panel is unbalanced (firms have different numbers of years). The standard errors are corrected for the estimated effects.
+* **Non-linearity.** The median board has no busy director (Table 3), so a straight line may hide differences. We replace the proportion by four groups (no busy director, up to 25%, 25% to 50% and more than 50% busy directors), made with `cut` and used as dummy variables as in the lecture. Boards without busy directors are the reference group, so each coefficient is the difference to these boards.
+
+```{r table-nine}
+fmt_cell <- function(est, se, p) {
+  paste0(round(est, 4), ifelse(p < 0.01, "***", ifelse(p < 0.05, "**", ifelse(p < 0.10, "*", ""))),
+         " (", round(se, 4), ")")
+}
+
+# busy proportion of the previous fiscal year (only if the previous fiscal year is in the data)
+panel_lag <- panel_w %>%
+  arrange(gvkey, fyear) %>%
+  group_by(gvkey) %>%
+  mutate(busy_lag = ifelse(!is.na(lag(fyear)) & lag(fyear) == fyear - 1, lag(busy_proportion), NA)) %>%
+  ungroup()
+
+# firm and year fixed effects: subtract firm and year averages from all variables (several rounds)
+fe_fit <- function(y, x, extra = NULL, data = panel_lag) {
+  vars <- c(y, x, extra, ctrl)
+  d <- data[complete.cases(data[, vars]), c("gvkey", "fyear", vars)] %>%
+    group_by(gvkey) %>%
+    filter(n() > 1) %>%
+    ungroup()
+  for (i in 1:25) {
+    d <- d %>% group_by(gvkey) %>% mutate(across(all_of(vars), ~ . - mean(.))) %>% ungroup()
+    d <- d %>% group_by(fyear) %>% mutate(across(all_of(vars), ~ . - mean(.))) %>% ungroup()
+  }
+  m  <- lm(formula(paste(y, "~", paste(c(x, extra, ctrl), collapse = " + "), "- 1")), data = d)
+  n  <- nrow(d)
+  k  <- length(coef(m))
+  df <- n - k - n_distinct(d$gvkey) - n_distinct(d$fyear) + 1
+  cf <- summary(m)$coefficients[x, ]
+  se <- unname(cf[2]) * sqrt((n - k) / df)
+  data.frame(est = unname(cf[1]), se = se, p = 2 * pt(-abs(unname(cf[1]) / se), df = df), n = n)
+}
+
+specs <- c(base = "Baseline (industry and year fixed effects)",
+           lag = "Lagged busy proportion (industry and year fixed effects)",
+           fe = "Firm and year fixed effects",
+           fe_lag = "Firm and year fixed effects, lagged busy proportion")
+fe_res <- data.frame()
+for (y in names(outcomes)) {
+  extra <- switch(y, tobinq = "roa", abs_da = "roa", car12 = "tobinq", NULL)
+  m0 <- get_cf(lm(make_formula(y, "busy_proportion", extra = extra), data = panel_lag), "busy_proportion")
+  m1 <- get_cf(lm(make_formula(y, "busy_lag", extra = extra), data = panel_lag), "busy_lag")
+  m2 <- fe_fit(y, "busy_proportion", extra)
+  m3 <- fe_fit(y, "busy_lag", extra)
+  fe_res <- bind_rows(fe_res,
+    data.frame(code = "base",   outcome = outcomes[[y]], est = m0$est, se = m0$se, p = m0$p),
+    data.frame(code = "lag",    outcome = outcomes[[y]], est = m1$est, se = m1$se, p = m1$p),
+    data.frame(code = "fe",     outcome = outcomes[[y]], est = m2$est, se = m2$se, p = m2$p),
+    data.frame(code = "fe_lag", outcome = outcomes[[y]], est = m3$est, se = m3$se, p = m3$p))
+}
+fe_res$cell <- fmt_cell(fe_res$est, fe_res$se, fe_res$p)
+fe_res$spec <- specs[fe_res$code]
+fe_wide <- fe_res %>% select(spec, outcome, cell) %>% pivot_wider(names_from = outcome, values_from = cell)
+kable(fe_wide, booktabs = TRUE, col.names = c("Specification", unname(outcomes)),
+      caption = "Coefficient of the busy proportion: lagged busyness and firm fixed effects (standard error); * p<0.10, ** p<0.05, *** p<0.01",
+      position = "H")
+
+# numbers for the text (the three outcomes of H1)
+h1 <- c("ROA", "Tobin's Q", "Abs. disc. accruals")
+get_res <- function(code) fe_res[fe_res$code == code & fe_res$outcome %in% h1, ]
+n_lag_same <- sum(sign(get_res("lag")$est) == sign(get_res("base")$est))
+n_lag_sig  <- sum(get_res("lag")$p < 0.05)
+n_fe_same  <- sum(sign(get_res("fe")$est) == sign(get_res("base")$est))
+n_fe_sig   <- sum(get_res("fe")$p < 0.05)
+fe_roa <- fe_res[fe_res$code == "fe" & fe_res$outcome == "ROA", ]
+fe_q   <- fe_res[fe_res$code == "fe" & fe_res$outcome == "Tobin's Q", ]
+b_roa  <- fe_res[fe_res$code == "base" & fe_res$outcome == "ROA", ]
+flip   <- sign(fe_roa$est) != sign(b_roa$est) && sign(fe_q$est) != sign(fe_res[fe_res$code == "base" & fe_res$outcome == "Tobin's Q", ]$est) && fe_roa$p < 0.05 && fe_q$p < 0.05
+fe_text <- if (flip) "With firm fixed effects the sign of ROA and Tobin's Q reverses and is significant: within the same firm, years with a higher proportion of busy directors go with lower ROA and lower valuation. This suggests that the positive relations in the main tables may partly reflect differences between firms (for example, larger or more successful firms may be more likely to attract busy directors), while changes within a firm show a negative relation. Within firms the result is more consistent with the busyness hypothesis (H1a), but it remains an association and does not prove cause and effect." else if (n_fe_sig == 3) "The relations survive firm fixed effects, which makes it less likely that they only reflect lasting differences between firms." else if (n_fe_sig == 0) "None of the relations survives firm fixed effects, so the main results may reflect lasting differences between firms." else "Only some of the relations survive firm fixed effects, so the evidence is mixed."
+```
+
+**Results: lagged busyness and firm fixed effects (Table 9).** Table 9 shows the coefficient of the busy proportion for each outcome. With the lagged busy proportion the sign is the same as in the baseline for ROA, discretionary accruals and Tobin's Q, and all three are significant at the 5% level, so the main findings do not depend on measuring busyness in the same year as the outcome.
+
+With firm and year fixed effects the sign of ROA and Tobin's Q reverses and is significant: within the same firm, years with a higher proportion of busy directors go with lower ROA and lower valuation. The coefficients for absolute discretionary accruals and the 12-month abnormal return are not significant. This suggests that the positive relations in the main tables may partly reflect differences between firms (for example, larger or more successful firms may be more likely to attract busy directors), while changes within a firm show a negative relation. Within firms the result is more consistent with the busyness hypothesis (H1a), but it remains an association and does not prove cause and effect.
+
+These are still associations. Firm fixed effects remove lasting differences between firms, but not every source of reverse causality, and because the busy proportion of a board changes slowly over time and only these changes are used, the fixed effects estimates are less precise.
+
+```{r table-ten}
+panel_lag <- panel_lag %>%
+  mutate(busy_grp = cut(busy_proportion, breaks = c(-Inf, 0, 0.25, 0.5, Inf),
+                        labels = c("None", "Up to 25%", "25% to 50%", "Over 50%")))
+nl_res <- data.frame()
+for (y in names(outcomes)) {
+  extra <- switch(y, tobinq = "roa", abs_da = "roa", car12 = "tobinq", NULL)
+  m  <- lm(make_formula(y, "busy_grp", extra = extra), data = panel_lag)
+  cf <- summary(m)$coefficients
+  rows <- grep("^busy_grp", rownames(cf))
+  nl_res <- bind_rows(nl_res, data.frame(group = gsub("^busy_grp", "", rownames(cf)[rows]),
+                                         outcome = outcomes[[y]], est = cf[rows, 1], se = cf[rows, 2],
+                                         p = cf[rows, 4], row.names = NULL))
+}
+nl_res$cell  <- fmt_cell(nl_res$est, nl_res$se, nl_res$p)
+nl_res$group <- factor(nl_res$group, levels = c("Up to 25%", "25% to 50%", "Over 50%"))
+nl_wide <- nl_res %>% select(group, outcome, cell) %>% arrange(group) %>%
+  pivot_wider(names_from = outcome, values_from = cell)
+kable(nl_wide, booktabs = TRUE, col.names = c("Proportion of busy directors (reference: none)", unname(outcomes)),
+      caption = "Non-linear relation: coefficients of groups of busy directors (standard error); * p<0.10, ** p<0.05, *** p<0.01",
+      position = "H")
+nl_peak <- function(o) {
+  d <- nl_res[nl_res$outcome == o, ]
+  as.character(d$group[which.max(d$est)])
+}
+n_over50 <- sum(panel_lag$busy_grp == "Over 50%", na.rm = TRUE)
+```
+
+**Results: non-linearity (Table 10).** Table 10 shows how much each group differs from boards without busy directors; a positive number means a higher outcome than at boards without busy directors. For ROA the largest coefficient belongs to the group "25% to 50%" and for Tobin's Q also to the group "25% to 50%". The group with more than half busy directors contains only 139 firm-years, so its coefficients are imprecise and we do not draw a firm conclusion about whether a very high proportion of busy directors becomes harmful.
+
+```{r table-eleven}
+# market value of equity / book equity: less affected by deposits than Tobin's Q
+panel_lag$mtb <- winsor(ifelse(panel_lag$ceq > 0, panel_lag$csho * panel_lag$prcc_f / panel_lag$ceq, NA))
+fin_out <- c(roa = "ROA", tobinq = "Tobin's Q", mtb = "Market-to-book equity", car12 = "12-month CAR")
+fo_res <- data.frame()
+for (g in c(1, 0)) {
+  d <- filter(panel_lag, fin == g)
+  for (y in names(fin_out)) {
+    extra <- switch(y, tobinq = "roa", mtb = "roa", car12 = "tobinq", NULL)
+    m  <- lm(make_formula(y, "busy_proportion", extra = extra), data = d)
+    cf <- summary(m)$coefficients["busy_proportion", ]
+    fo_res <- bind_rows(fo_res, data.frame(sample = ifelse(g == 1, "Financial firms only", "Other firms only"),
+                                           outcome = fin_out[[y]], est = unname(cf[1]), se = unname(cf[2]),
+                                           p = unname(cf[4]), n = nobs(m)))
+  }
+}
+fo_res$cell <- fmt_cell(fo_res$est, fo_res$se, fo_res$p)
+fo_wide <- fo_res %>% select(sample, outcome, cell) %>%
+  pivot_wider(names_from = outcome, values_from = cell)
+kable(fo_wide, booktabs = TRUE, col.names = c("Sample", unname(fin_out)),
+      caption = "Separate regressions for financial firms and other firms: coefficient of the busy proportion (standard error); * p<0.10, ** p<0.05, *** p<0.01",
+      position = "H")
+fo <- function(o) fo_res[fo_res$sample == "Financial firms only" & fo_res$outcome == o, ]
+fo0 <- function(o) fo_res[fo_res$sample == "Other firms only" & fo_res$outcome == o, ]
+```
+
+**Results: separate regressions for financial and other firms (Table 11).** Table 11 repeats the main regressions separately for financial firms and for other firms, instead of using an interaction term. Each row is a separate regression, so we can read the relationship for financial firms on its own, together with its own significance. In financial firms alone the coefficient of the busy proportion is 0.0692 for ROA (p < 0.001), 0.5659 for Tobin's Q (p < 0.001), 1.5928 for the market value of equity relative to book equity (p < 0.001) and 0.0434 for the 12-month abnormal return (p = 0.281). The market-to-book ratio of equity is less affected by deposits than Tobin's Q, which divides by total assets, so it is a better valuation measure for banks. For other firms the coefficients are 0.0061 for ROA (p = 0.214), 0.1092 for Tobin's Q (p = 0.139), 1.2878 for market-to-book equity (p < 0.001) and 0.0207 for the 12-month abnormal return (p = 0.336).
+
+# Discussion and limitations
+
+**Main message.** The positive relations of busy directors with ROA and Tobin's Q in the pooled regressions disappear and turn negative once each firm is compared with itself over time (firm fixed effects), so the data do not clearly support either hypothesis. In the pooled regressions (Table 4), the results are more consistent with the experience hypothesis (H1b) than with the busyness hypothesis (H1a): firms with busier boards tend to have better performance, higher valuation or higher earnings quality. For financial firms the evidence on H2 is mixed: the relation with ROA is weaker, as predicted, but the relation with Tobin's Q is stronger.
+
+**Standard errors.** With standard errors clustered by firm, the result for ROA is statistically significant at the 5% level, for Tobin's Q significant only at the 10% level and for absolute discretionary accruals statistically significant at the 1% level (Table 8).
+
+**Size of the effects.** The estimated effects are small compared with the variation in the outcomes: a one standard deviation higher proportion of busy directors goes with a change of 0.002 in ROA and 0.0244 in Tobin's Q, which is 0.028 and 0.019 standard deviations of the outcome (Figure 5). A result can be statistically significant and still be too small to matter in practice (economic importance).
+
+**Additional tests.** The additional tests of Section 5.5 matter for the interpretation: with the busy proportion of the previous year the results are similar (all three outcomes are significant at the 5% level). The within-firm result described above is more consistent with the busyness hypothesis (H1a), but it remains an association and does not prove cause and effect. Board busyness is not significantly related to future abnormal returns. One possible interpretation is that the market already reflects the information in the level of Tobin's Q (H1c), but a missing relation does not by itself prove this explanation.
+
+Our valuation result differs from Fich and Shivdasani (2006), who find lower market-to-book ratios in firms with busy boards. Several differences may help explain this, although we do not test them: they study an earlier period, they define a busy board as one where a majority of the outside directors hold three or more directorships, while we use the proportion of all directors, we count only the seats at ISS-covered firms, and large and successful firms may attract directors who are in demand elsewhere (reverse causality).
+
+Our results should be interpreted with the following limitations in mind.
+
+* **Association, not causation.** Busy directors are not randomly assigned to firms. Well-run firms may attract busy (and therefore sought-after) directors, and troubled firms may be unable to recruit them, so the sign of a relation can reflect reverse causality (the performance of a firm affecting who joins its board, and not the other way round). Unobserved firm characteristics, such as firm complexity or the quality of management, may also drive both board busyness and outcomes. Industry and year fixed effects absorb only the part that is common to industries and years.
+* **Measurement of busyness.** The number of boards is counted only among firms in the ISS data, so it understates the true number of directorships. The matching of ISS to Compustat through the CUSIP, and the timing of the ISS year, may also create measurement error.
+* **Earnings quality.** Discretionary accruals are an estimate of earnings management, not a direct observation of it, and they are measured with error (Hribar and Collins, 2002). They cannot be computed for most financial firms. Other measures of earnings quality, for example based on cash flows, are possible, but we use one standard measure to keep the analysis transparent.
+* **Sample.** ISS covers mostly large and mid-sized listed firms, and the sample needs complete data for all variables, which may favour firms that survive the whole period.
+* **Statistical inference.** We test several outcomes and measures, so a few significant coefficients can occur by chance. We use fixed effects with ordinary standard errors in the main tables and show clustered standard errors as a robustness check.
+
+# How we used R
+
+All data work in this report is done in R and runs when the file is knitted. The steps were:
+
+1. **Data download.** The script `01_download_wrds.R` (Appendix B) connects to WRDS with the packages `DBI`, `RPostgres` and `dbplyr`, filters the tables on the WRDS server and saves them as `.rds` files. The report reads these files, so the analysis is reproducible once the files exist.
+2. **Data manipulation.** We use the `dplyr` verbs `filter`, `mutate`, `group_by`, `summarize`, `arrange` and `distinct`, and `lag` inside `group_by(gvkey)` to compute changes from the previous fiscal year (the same approach as in the accruals tutorial). Missing values are handled explicitly with `ifelse` and `is.na`. Section 3.3 documents the data cleaning: duplicates are removed with `distinct` and `slice_max`, impossible values are set to missing with `ifelse`, identifiers are checked with the regular expression function `grepl`, and observations that fail to merge are counted with `anti_join`.
+3. **Merging.** We link ISS to Compustat with `inner_join` on the CUSIP and fiscal year, and Compustat to CRSP with a date-range join on the CRSP/Compustat link table, where the keys are `gvkey` and `permno` instead of tickers. After each merge we count the rows (Table 1) to detect duplicated or lost observations.
+4. **Loops and functions.** A `for` loop over industry-year groups estimates the modified Jones model, a second pair of loops runs the robustness regressions, and small functions (`winsor`, `make_formula`, `star_table`) avoid repeated code.
+5. **Returns.** `rollapply` in the package `zoo` sums twelve monthly abnormal returns, and `lubridate` shifts the fiscal year end by four months.
+6. **Regressions and tables.** We estimate the models with `lm`, using `factor()` for industry and year fixed effects, and report them with `stargazer`. Other tables use `kable`.
+7. **Figures.** All figures are made with `ggplot2`: a histogram with a `geom_vline` for the mean, lines by group with `scale_color_brewer`, and point-and-error-bar plots (`geom_point`, `geom_errorbar`, `geom_hline`) in panels made with `facet_wrap`. The confidence intervals of the regression coefficients come from `tidy(..., conf.int = TRUE)` of the package `broom`, as in the statistical analysis lecture.
+
+Most of the code uses the tools from the lectures and problem sets. A few things go beyond them: winsorising (a short function of our own that uses `quantile` and `ifelse`), the firm fixed effects of Section 5.5, which we estimate by subtracting firm and year averages repeatedly (the demeaning idea of the lecture used twice), and the clustered standard errors of Section 5.4, which use the package `sandwich` (the lecture only shows `coeftest` with ordinary standard errors). The lagged variable uses `lag` inside `group_by`, as in the accruals tutorial, and the groups of busy directors use `cut` and dummy variables, as in the lecture.
+
+# References
+
+Adams, R. and Mehran, H. (2003). Is corporate governance different for bank holding companies? *Federal Reserve Bank of New York Economic Policy Review*, 9(1), 123-142.
+
+Adams, R. and Mehran, H. (2012). Bank board structure and performance: Evidence for large bank holding companies. *Journal of Financial Intermediation*, 21(2), 243-267.
+
+Core, J., Holthausen, R. and Larcker, D. (1999). Corporate governance, chief executive officer compensation, and firm performance. *Journal of Financial Economics*, 51(3), 371-406.
+
+Dechow, P., Sloan, R. and Sweeney, A. (1995). Detecting earnings management. *The Accounting Review*, 70(2), 193-225.
+
+Ferris, S., Jagannathan, M. and Pritchard, A. (2003). Too busy to mind the business? Monitoring by directors with multiple board appointments. *The Journal of Finance*, 58(3), 1087-1111.
+
+Fich, E. and Shivdasani, A. (2006). Are busy boards effective monitors? *The Journal of Finance*, 61(2), 689-724.
+
+Hlavac, M. (2022). *stargazer: Well-Formatted Regression and Summary Statistics Tables*. R package.
+
+Hribar, P. and Collins, D. (2002). Errors in estimating accruals: Implications for empirical research. *Journal of Accounting Research*, 40(1), 105-134.
+
+Jones, J. (1991). Earnings management during import relief investigations. *Journal of Accounting Research*, 29(2), 193-228.
+
+Levine, R. (2004). The corporate governance of banks: A concise discussion of concepts and evidence. *World Bank Policy Research Working Paper* 3404.
+
+R Core Team. *R: A Language and Environment for Statistical Computing*. R Foundation for Statistical Computing, Vienna, Austria.
+
+Sloan, R. (1996). Do stock prices fully reflect information in accruals and cash flows about future earnings? *The Accounting Review*, 71(3), 289-315.
+
+Wickham, H. et al. (2019). Welcome to the tidyverse. *Journal of Open Source Software*, 4(43), 1686.
+
+Yermack, D. (1996). Higher market valuation of companies with a small board of directors. *Journal of Financial Economics*, 40(2), 185-211.
+
+**Data.** Institutional Shareholder Services (ISS), *ISS Directors (US)*. S&P Global Market Intelligence, *Compustat Fundamentals Annual* and *Compustat Company*. Center for Research in Security Prices (CRSP), The University of Chicago Booth School of Business, *CRSP Monthly Stock File* and *CRSP/Compustat Merged Database*. All data were accessed through Wharton Research Data Services (WRDS), The Wharton School, University of Pennsylvania, with the subscription of The University of Hong Kong, in November 2026.
+
+# Appendix A: Variable definitions
+
+```{r appendix-vars, results = "asis"}
+defs <- data.frame(
+  variable = c("busy_proportion", "busy4_proportion", "busy_major", "avg_boards", "board_size", "pct_indep",
+               "roa", "abs_da", "tobinq", "car12", "size", "lev", "fin", "sic2"),
+  definition = c("Proportion of the directors of a firm-year who sit on at least 3 ISS-covered boards",
+                 "Proportion of directors who sit on at least 4 boards",
+                 "1 if more than half of the directors are busy",
+                 "Average number of boards per director",
+                 "Number of directors in ISS",
+                 "Proportion of directors classified as independent by ISS",
+                 "Income before extraordinary items (ib) / total assets (at)",
+                 "Absolute residual of the modified Jones model (industry-year), balance sheet accruals / lagged assets",
+                 "(at + csho * prcc_f - ceq - txdb) / at",
+                 "Sum of 12 monthly stock returns minus CRSP value-weighted return, starting 4 months after the fiscal year end",
+                 "Natural log of total assets",
+                 "(dlc + dltt) / at",
+                 "1 if SIC code between 6000 and 6799",
+                 "First two digits of the SIC code (industry fixed effects)"))
+for (i in seq_len(nrow(defs))) cat("* `", defs$variable[i], "`: ", defs$definition[i], "\n", sep = "")
+```
+
+# Appendix B: Data download code
+
+The code below is the content of `01_download_wrds.R`. It was run once; it is not evaluated when this file is knitted. It needs a WRDS account, and the data cannot be redistributed.
+
+\scriptsize
+
+```{r download-code, eval = FALSE, echo = TRUE}
+
+library(DBI)
+library(RPostgres)
+library(dbplyr)
+library(tidyverse)
+fy_start <- 2003
+fy_end   <- 2022
+
+wrds <- dbConnect(
+  Postgres(),
+  host     = "wrds-pgdata.wharton.upenn.edu",
+  port     = 9737,
+  dbname   = "wrds",
+  sslmode  = "require",
+  user     = "",
+  password = ""
+)
+# Step 2: ISS Directors is stored in two tables:
+#   risk_directors.directors   = 1996-2006 , risk_directors.rmdirectors = 2007-2025
+iss_old <- wrds %>%
+  tbl(in_schema("risk_directors", "directors")) %>%
+  filter(year >= fy_start, year <= 2006) %>%
+  select(year, cusip, name, fullname, meetingdate, classification,
+         outside_public_boards, director_id = legacy_director_id) %>%
+  collect() %>%
+  mutate(director_id = ifelse(is.na(director_id), NA, paste0("L", director_id)),
+         source = "directors 1996-2006")
+
+iss_new <- wrds %>%
+  tbl(in_schema("risk_directors", "rmdirectors")) %>%
+  filter(year >= 2007, year <= fy_end + 1) %>%
+  select(year, cusip, name, fullname, meetingdate, classification,
+         outside_public_boards, director_id = director_detail_id) %>%
+  collect() %>%
+  mutate(director_id = ifelse(is.na(director_id), NA, paste0("D", director_id)),
+         source = "rmdirectors 2007-2025")
+
+iss_raw <- bind_rows(iss_old, iss_new)
+saveRDS(iss_raw, "iss_directors.rds")
+table(nchar(iss_raw$cusip), iss_raw$source)
+table(iss_raw$classification, iss_raw$source)
+
+comp <- wrds %>%
+  tbl(in_schema("comp", "funda")) %>%
+  filter(fyear >= fy_start - 1, fyear <= fy_end,
+         indfmt == "INDL", datafmt == "STD", consol == "C", popsrc == "D") %>%
+  select(gvkey, datadate, fyear, fyr, cusip, at, act, ch, che, lct, dlc, dltt, txp, dp,
+         sale, rect, ppegt, ib, oibdp, ni, ceq, csho, prcc_f, txdb, sich) %>%
+  collect()
+saveRDS(comp, "comp_funda.rds")
+
+comp_company <- wrds %>%
+  tbl(in_schema("comp", "company")) %>%
+  select(gvkey, conm, loc, state, sic, naics) %>%
+  collect()
+saveRDS(comp_company, "comp_company.rds")
+
+crsp_start <- as.Date(paste0(as.integer(fy_start), "-01-01"))
+crsp_end   <- as.Date(paste0(as.integer(fy_end) + 2L, "-12-31"))
+msf <- wrds %>%
+  tbl(in_schema("crsp", "msf")) %>%
+  filter(date >= crsp_start, date <= crsp_end) %>%
+  select(permno, date, ret) %>%
+  collect()
+msi <- wrds %>%
+  tbl(in_schema("crsp", "msi")) %>%
+  filter(date >= crsp_start, date <= crsp_end) %>%
+  select(date, vwretd) %>%
+  collect()
+link <- wrds %>%
+  tbl(in_schema("crsp", "ccmxpf_lnkhist")) %>%
+  filter(linktype %in% c("LC", "LU", "LS"), linkprim %in% c("C", "P")) %>%
+  mutate(linkenddt = ifelse(is.na(linkenddt), max(linkenddt, na.rm = TRUE), linkenddt)) %>%
+  rename(permno = lpermno) %>%
+  select(gvkey, permno, linkdt, linkenddt) %>%
+  collect()
+saveRDS(msf,  "crsp_msf.rds")
+saveRDS(msi,  "crsp_msi.rds")
+saveRDS(link, "ccm_link.rds")
+
+c(iss = nrow(iss_raw), comp = nrow(comp), company = nrow(comp_company),
+  msf = nrow(msf), msi = nrow(msi), link = nrow(link))
+range(msf$date)
+dbDisconnect(wrds)
+```
+
+```{r save-poster-objects, include = FALSE}
+saveRDS(list(fig_hist = fig_hist, fig_trend = fig_trend, fig_groups = fig_groups,
+             fig_coef = fig_coef, fig_fin = fig_fin, n_obs = n_obs, n_firms = n_firms,
+             n_fin_firms = n_fin_firms, x_sd = x_sd, cf_roa = cf_roa, cf_q = cf_q,
+             cf_da = cf_da, cf_car = cf_car, eff_tbl = eff_tbl, verdict_main = verdict_main,
+             verdict_h2 = verdict_h2, fy_start = fy_start, fy_end = fy_end,
+             fe_res = fe_res, fe_text = fe_text, n_lag_sig = n_lag_sig),
+        "poster_objects.rds")
+```
